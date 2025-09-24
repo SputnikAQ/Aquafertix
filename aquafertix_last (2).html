@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aquafertix – Neo Graph (single‑file OFFLINE v3)</title>
+  <style>
+    :root{--bg:#f8fafc;--fg:#0f172a;--muted:#64748b;--card:#ffffff;--border:#e2e8f0}
+    *{box-sizing:border-box} html,body{height:100%}
+    body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,Helvetica,Arial,"Apple Color Emoji","Segoe UI Emoji"}
+    h1{font-size:22px;margin:0}
+    .wrap{max-width:1200px;margin:0 auto;padding:16px}
+    .sticky{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid var(--border)}
+    .row{display:flex;gap:12px;align-items:center}
+    .grid{display:grid;gap:16px}
+    .g-2{grid-template-columns:1fr 1fr}
+    .g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .g-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+    .g-6{grid-template-columns:repeat(6,minmax(0,1fr))}
+    .card{background:#fff;border:1px solid var(--border);border-radius:16px;padding:16px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+    .card h2{font-size:16px;margin:0 0 12px}
+    label{display:grid;gap:6px;font-size:13px}
+    .muted{color:var(--muted)}
+    input[type="text"],input[type="date"],select{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:#fff}
+    .btn{padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:#111827;color:#fff;cursor:pointer}
+    .btn.secondary{background:#fff;color:#111827}
+    .btn.ghost{background:#fff;color:#111827;border-color:#d1d5db}
+    table{border-collapse:collapse;width:100%}
+    th,td{padding:8px;border-top:1px solid var(--border);text-align:left}
+    .legend-swatch{display:inline-block;width:10px;height:10px;border-radius:999px;margin-right:6px}
+  </style>
+</head>
+<body>
+  <div class="sticky">
+    <div class="wrap row" style="justify-content:space-between;padding:12px 16px">
+      <h1>Aquafertix – Neo Graph (single‑file, offline v3)</h1>
+      <button id="resetBtn" class="btn secondary" type="button" title="Vymazat uložený stav">Reset uložených dat</button>
+    </div>
+  </div>
+  <div id="app" class="wrap"></div>
+
+  <script>
+  // ======== UTIL ========
+  const NUTS = ["NO3","PO4","K","Mg","Fe","Mn"];
+  const COLORS = { NO3:"#2563eb", PO4:"#7c3aed", K:"#16a34a", Mg:"#0891b2", Fe:"#b91c1c", Mn:"#ca8a04" };
+  const RIGHT_AXIS_NUTS = ["Fe","PO4"];
+  const fmt = (n)=> (typeof n==="number" && isFinite(n) ? n.toFixed(2) : "-");
+  const todayISO = ()=> new Date().toISOString().slice(0,10);
+  const addDays = (iso,d)=>{ const t=new Date(iso); t.setDate(t.getDate()+d); return t.toISOString().slice(0,10); };
+  const diffDays = (a,b)=> Math.max(0, Math.round((new Date(b)-new Date(a))/86400000));
+  const emptyConcs = ()=> ({ NO3:0, PO4:0, K:0, Mg:0, Fe:0, Mn:0 });
+  const clamp = (v,lo,hi)=> Math.min(hi, Math.max(lo,v));
+  const byDateAsc = (a,b)=> (a.date<b.date?-1: a.date>b.date?1:0);
+
+  // ======== PERSIST ========
+  const getLS = (k, def)=>{ try{ const v=localStorage.getItem(k); return v!=null? JSON.parse(v): def; }catch{ return def; } };
+  const setLS = (k,v)=>{ try{ localStorage.setItem(k, JSON.stringify(v)); }catch{} };
+
+  // ======== DEFAULTS ========
+  const PRESET_FERTS = [
+    { id:"invital-ferox-60g500", name:"INVITAL FEROX (60 g / 500 ml)", composition:{ Fe:5.0, K:100.0, Mn:1.54 } },
+    { id:"invital-ferox-npk-61g500", name:"INVITAL FEROX NPK (61 g / 500 ml)", composition:{ Fe:1.6667, NO3:32.0, K:32.0, PO4:2.8, Mn:1.0267 } },
+    { id:"invital-nitro-plus-50g600", name:"NITRO+ (50 g / 600 ml)", composition:{ NO3:50.0, K:30.0 } },
+    { id:"invital-magnesium-plus-65g800", name:"MAGNESIUM+ (65 g / 800 ml)", composition:{ Mg:8.01 } },
+    { id:"invital-kali-plus-50g800", name:"KALI+ (50 g / 800 ml)", composition:{ K:25.0 } },
+    { id:"invital-tenso-micro-17g", name:"TENSO Micro (17 g) – příklad 17 g / 500 ml", composition:{ Fe:1.3056, Mn:0.8738 } },
+  ];
+
+  // ======== STATE ========
+  const state = {
+    volumeL: getLS('volumeL', 100),
+    initialDate: getLS('initialDate', todayISO()),
+    library: getLS('library', PRESET_FERTS),
+    currentLibId: getLS('currentLibId', PRESET_FERTS[0].id),
+    pumps: getLS('pumps', [
+      { id:'A', name:'Čerpadlo A', productId: 'invital-ferox-npk-61g500', mlPerDay:1, daysOfWeek:[1,2,3,4,5,6,0], startDate: todayISO(), enabled:true },
+      { id:'B', name:'Čerpadlo B', productId: 'invital-ferox-60g500', mlPerDay:5, daysOfWeek:[1,3,5], startDate: todayISO(), enabled:true },
+    ]),
+    activeEvents: getLS('activeEvents', []),
+    horizonDays: getLS('horizonDays', 30),
+    sourceWater: getLS('sourceWater', emptyConcs()),
+    regularWcs: getLS('regularWcs', [ { id:'W1', percent:50, daysOfWeek:[0], startDate: todayISO() } ]),
+    targets: getLS('targets', {}),
+    visible: getLS('visibleNuts', { NO3:true, PO4:true, K:true, Mg:true, Fe:true, Mn:true }),
+  };
+
+  function persist(){
+    setLS('volumeL', state.volumeL);
+    setLS('initialDate', state.initialDate);
+    setLS('library', state.library);
+    setLS('currentLibId', state.currentLibId);
+    setLS('pumps', state.pumps);
+    setLS('activeEvents', state.activeEvents);
+    setLS('horizonDays', state.horizonDays);
+    setLS('sourceWater', state.sourceWater);
+    setLS('regularWcs', state.regularWcs);
+    setLS('targets', state.targets);
+    setLS('visibleNuts', state.visible);
+  }
+
+  // ======== SIMULATION ========
+  function addDaysIter(startIso, endIso, cb){ for(let d=0;;d++){ const iso=addDays(startIso,d); if(new Date(iso)>new Date(endIso)) break; cb(iso); } }
+  function buildPumpDoseEvents({pumps,library,startIso,endIso}){
+    const evs=[]; (pumps||[]).slice(0,2).forEach(p=>{
+      const fert=(library||[]).find(f=>f.id===p.productId); const enabled=p && p.enabled!==false; if(!fert||!enabled||!(p.mlPerDay>0)) return;
+      addDaysIter(startIso,endIso,(iso)=>{ const dow=new Date(iso).getDay(); if((p.daysOfWeek||[]).map(Number).includes(dow) && new Date(iso)>=new Date(p.startDate)){ evs.push({ id:`pump-${p.id}-${iso}`, type:'dose', date:iso, ml:p.mlPerDay, productId:p.productId, source:p.name }); }});
+    }); return evs;
+  }
+  function buildRegularWcEvents({regularWcs,startIso,endIso}){
+    const evs=[]; (regularWcs||[]).forEach(w=>{ if(!w||!Array.isArray(w.daysOfWeek)||!(w.percent>0)) return; addDaysIter(startIso,endIso,(iso)=>{ const dow=new Date(iso).getDay(); if((w.daysOfWeek||[]).map(Number).includes(dow) && new Date(iso)>=new Date(w.startDate)){ evs.push({ id:`wc-${w.id}-${iso}`, type:'wc', date:iso, percent:w.percent }); }}); }); return evs;
+  }
+  function simulate({ startIso, endIso, volumeL, events, library, sourceWater }){
+    const points=[]; const markers=[]; const fertById=Object.fromEntries((library||[]).map(f=>[f.id,f]));
+    let base=emptyConcs();
+    const prior=(events||[]).filter(e=> e.type==='measure' && e.date<startIso && !e.archived).sort(byDateAsc);
+    if(prior.length){ const last=prior[prior.length-1]; NUTS.forEach(k=>{ const v=last.values?.[k]; if(typeof v==='number'&&isFinite(v)) base[k]=parseFloat(v.toFixed(2)); }); }
+    let stateDay={ date:startIso, concs:{...base} };
+    const days=diffDays(startIso,endIso);
+    for(let i=0;i<=days;i++){
+      const date=addDays(startIso,i); let conc={...stateDay.concs}; const todays=(events||[]).filter(e=> e.date===date && !e.archived);
+      todays.filter(e=> e.type==='dose').forEach(e=>{ const fert=fertById[e.productId]; if(!fert) return; const ml=Math.max(0, Number(e.ml||0)); Object.entries(fert.composition||{}).forEach(([nut, mgPerMl])=>{ if(!NUTS.includes(nut)) return; const addMg=ml*(mgPerMl||0); conc[nut]=parseFloat((conc[nut]+addMg/volumeL).toFixed(2)); }); markers.push({ date, label:`💧 ${ml} ml ${fert?.name||''}`, color:'#0ea5e9' }); });
+      todays.filter(e=> e.type==='wc').forEach(e=>{ const f=clamp(Number(e.percent||0)/100,0,1); NUTS.forEach(k=>{ const src= sourceWater[k]!=null ? sourceWater[k] : 0; conc[k]=parseFloat((conc[k]*(1-f)+src*f).toFixed(2)); }); markers.push({ date, label:`♻️ ${e.percent}%`, color:'#10b981' }); });
+      todays.filter(e=> e.type==='measure').forEach(e=>{ NUTS.forEach(k=>{ const v=(e.values||{})[k]; if(typeof v==='number'&&isFinite(v)) conc[k]=parseFloat(v.toFixed(2)); }); markers.push({ date, label:'📏 měření', color:'#f59e0b' }); });
+      points.push({ date, ...conc }); stateDay={ date, concs:conc };
+    }
+    return { points, markers };
+  }
+
+  // ======== GRAPH (SVG) ========
+  function niceTicks(min,max,count){ if(!isFinite(min)||!isFinite(max)||min===max){ return [0,1]; } const span=max-min; const raw=span/Math.max(1,count-1); const pow=Math.pow(10, Math.floor(Math.log10(raw))); const mult=[1,2,5,10]; let step=pow; for(const m of mult){ if(raw<=m*pow){ step=m*pow; break; } } const ticks=[]; const t0=Math.ceil(min/step)*step; for(let v=t0; v<=max+1e-9; v+=step){ ticks.push(parseFloat(v.toFixed(6))); } return ticks; }
+  function pathLine(points, xOf, yOf){ let d=""; for(let i=0;i<points.length;i++){ const x=xOf(points[i],i), y=yOf(points[i],i); d += (i?" L ":"M ")+x+" "+y; } return d; }
+  // Hladké křivky (Catmull–Rom -> Bézier). s ∈ <0.2;1.0>
+  function pathSmooth(points, xOf, yOf, s=1){
+    const n=points.length; if(n<3) return pathLine(points, xOf, yOf);
+    s=Math.max(0.2, Math.min(1, s));
+    const pts = Array.from({length:n}, (_,i)=>({ x:xOf(points[i],i), y:yOf(points[i],i) }));
+    let d=`M ${pts[0].x} ${pts[0].y}`;
+    for(let i=0;i<n-1;i++){
+      const p0=pts[i-1]||pts[i];
+      const p1=pts[i];
+      const p2=pts[i+1];
+      const p3=pts[i+2]||p2;
+      const cp1x = p1.x + (p2.x - p0.x) * s / 6;
+      const cp1y = p1.y + (p2.y - p0.y) * s / 6;
+      const cp2x = p2.x - (p3.x - p1.x) * s / 6;
+      const cp2y = p2.y - (p3.y - p1.y) * s / 6;
+      d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+    }
+    return d;
+  }
+  function renderGraph(container, data){
+    const W=container.clientWidth||1000, H=520; const m={t:20,r:56,b:36,l:48};
+    const svgNS='http://www.w3.org/2000/svg'; container.innerHTML='';
+    const svg=document.createElementNS(svgNS,'svg'); svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.setAttribute('width','100%'); svg.setAttribute('height',H); container.appendChild(svg);
+
+    const pts=data.points||[]; const n=pts.length; if(!n){ const t=document.createElementNS(svgNS,'text'); t.setAttribute('x',m.l+10); t.setAttribute('y',H/2); t.textContent='Žádná data'; svg.appendChild(t); return; }
+
+    const x0=m.l, x1=W-m.r, y0=H-m.b, y1=m.t; const plotW=x1-x0, plotH=y0-y1; const xScale=(i)=> x0 + (n<=1? 0 : (i*(plotW/(n-1))));
+
+    let leftVals=[], rightVals=[]; for(const p of pts){ for(const k of NUTS){ const v=p[k]; if(typeof v==='number'&&isFinite(v)){ (RIGHT_AXIS_NUTS.includes(k)? rightVals:leftVals).push(v); } } }
+    for(const k of NUTS){ const t=state.targets[k]; if(typeof t==='number'&&isFinite(t)){ (RIGHT_AXIS_NUTS.includes(k)? rightVals:leftVals).push(t); } }
+    const lmin = leftVals.length? Math.min(...leftVals,0) : 0, lmax = leftVals.length? Math.max(...leftVals,1) : 1;
+    let rmin = rightVals.length? Math.min(...rightVals,0) : 0, rmax = rightVals.length? Math.max(...rightVals,1) : 1; if(rmin===rmax){ const pad=rmin===0?1:Math.max(0.1,Math.abs(rmin)*0.2); rmin=Math.max(0,rmin-pad); rmax=rmax+pad; }
+    const yLeft=(v)=> y0 - ( (v - lmin) / Math.max(1e-9, (lmax-lmin)) ) * plotH;
+    const yRight=(v)=> y0 - ( (v - rmin) / Math.max(1e-9, (rmax-rmin)) ) * plotH;
+
+    // grid
+    niceTicks(lmin,lmax,6).forEach(t=>{ const y=yLeft(t); line(svg,x0,y,x1,y,'#e2e8f0'); });
+
+    // axes labels
+    const k = Math.max(1, Math.ceil(n/10)); for(let i=0;i<n;i+=k){ const x=xScale(i), y=y0; line(svg,x,y,x,y+4,'#94a3b8'); text(svg, pts[i].date, x, y+16, 'middle', '0.75em', '#475569'); }
+    niceTicks(lmin,lmax,6).forEach(t=>{ const y=yLeft(t); text(svg, fmt(t), x0-6, y+3, 'end', '0.75em', '#475569'); });
+    niceTicks(rmin,rmax,6).forEach(t=>{ const y=yRight(t); text(svg, fmt(t), x1+6, y+3, 'start', '0.75em', '#475569'); });
+
+    rect(svg,x0,y1,plotW,plotH,'none','#94a3b8');
+
+    // targets
+    NUTS.forEach(k=>{ const tgt=state.targets[k]; if(typeof tgt==='number'&&isFinite(tgt)){ const y = RIGHT_AXIS_NUTS.includes(k)? yRight(tgt) : yLeft(tgt); line(svg,x0,y,x1,y, COLORS[k], 1.5, [6,6]); text(svg, `${k} cíl ${fmt(tgt)}`, RIGHT_AXIS_NUTS.includes(k)? x1-2 : x0+4, y-4, RIGHT_AXIS_NUTS.includes(k)? 'end':'start', '0.7em', COLORS[k]); } });
+
+    const keys=NUTS.filter(k=> !!state.visible[k]);
+    keys.forEach(k=>{ const path=document.createElementNS(svgNS,'path'); const d=pathSmooth(pts, (p,i)=>xScale(i), (p)=> RIGHT_AXIS_NUTS.includes(k) ? yRight(p[k]||0) : yLeft(p[k]||0), 1); path.setAttribute('d',d); path.setAttribute('fill','none'); path.setAttribute('stroke',COLORS[k]); path.setAttribute('stroke-width','2');
+      path.setAttribute('stroke-linejoin','round');
+      path.setAttribute('stroke-linecap','round');
+      svg.appendChild(path); });
+
+    // markers band (top) – minimal popis, jen ikony s tooltipem
+    const dayIndex = Object.fromEntries(pts.map((p,i)=>[p.date,i]));
+    (data.markers||[]).forEach(m=>{
+      const i=dayIndex[m.date]; if(i==null) return; const cx=xScale(i);
+      const emoji = (m.label||'').split(' ')[0] || '•';
+      const tEl = document.createElementNS(svgNS,'text');
+      tEl.setAttribute('x', cx);
+      tEl.setAttribute('y', y1+12);
+      tEl.setAttribute('text-anchor', 'middle');
+      tEl.setAttribute('font-size', '12px');
+      tEl.textContent = emoji;
+      if (m.label) { const tt=document.createElementNS(svgNS,'title'); tt.textContent=m.label; tEl.appendChild(tt); }
+      svg.appendChild(tEl);
+    });
+
+    // tooltip
+    const tip=document.createElement('div'); tip.style.position='absolute'; tip.style.pointerEvents='none'; tip.style.background='rgba(255,255,255,0.97)'; tip.style.border='1px solid #e2e8f0'; tip.style.padding='6px 8px'; tip.style.borderRadius='8px'; tip.style.boxShadow='0 2px 8px rgba(0,0,0,.08)'; tip.style.fontSize='12px'; tip.style.display='none'; container.style.position='relative'; container.appendChild(tip);
+    const overlay=document.createElementNS(svgNS,'rect'); overlay.setAttribute('x',x0); overlay.setAttribute('y',y1); overlay.setAttribute('width',plotW); overlay.setAttribute('height',plotH); overlay.setAttribute('fill','transparent'); svg.appendChild(overlay);
+    const vline=document.createElementNS(svgNS,'line'); vline.setAttribute('y1',y1); vline.setAttribute('y2',y0); vline.setAttribute('stroke','#94a3b8'); vline.setAttribute('stroke-dasharray','4,4'); vline.style.display='none'; svg.appendChild(vline);
+    overlay.addEventListener('mousemove', (evt)=>{ const rectB=svg.getBoundingClientRect(); const mx=evt.clientX-rectB.left; let t=(mx-x0)/plotW; t=clamp(t,0,1); const i=Math.round(t*(n-1)); const x=xScale(i); vline.setAttribute('x1',x); vline.setAttribute('x2',x); vline.style.display='block'; const p=pts[i]; let html=`<div style="font-weight:600;margin-bottom:4px">${p.date}</div>`; keys.forEach(k=>{ html+=`<div class='row'><span class='legend-swatch' style='background:${COLORS[k]}'></span>${k}: ${fmt(p[k])} mg/l</div>`; }); tip.innerHTML=html; tip.style.display='block'; let tx=mx+12, ty=(evt.clientY-rectB.top)+12; if(tx>W-160) tx=W-160; if(ty>H-80) ty=H-80; tip.style.left=tx+'px'; tip.style.top=ty+'px'; });
+    overlay.addEventListener('mouseleave', ()=>{ tip.style.display='none'; vline.style.display='none'; });
+  }
+  function line(svg,x1,y1,x2,y2,stroke='#94a3b8',w=1.2,dash){ const el=document.createElementNS('http://www.w3.org/2000/svg','line'); el.setAttribute('x1',x1); el.setAttribute('y1',y1); el.setAttribute('x2',x2); el.setAttribute('y2',y2); el.setAttribute('stroke',stroke); el.setAttribute('stroke-width',w); if(dash) el.setAttribute('stroke-dasharray', dash.join(',')); svg.appendChild(el); return el; }
+  function rect(svg,x,y,w,h,fill='none',stroke='#94a3b8'){ const r=document.createElementNS('http://www.w3.org/2000/svg','rect'); r.setAttribute('x',x); r.setAttribute('y',y); r.setAttribute('width',w); r.setAttribute('height',h); r.setAttribute('fill',fill); r.setAttribute('stroke',stroke); svg.appendChild(r); return r; }
+  function circle(svg,cx,cy,r,fill,stroke){ const c=document.createElementNS('http://www.w3.org/2000/svg','circle'); c.setAttribute('cx',cx); c.setAttribute('cy',cy); c.setAttribute('r',r); c.setAttribute('fill',fill||'#000'); if(stroke){ c.setAttribute('stroke',stroke); c.setAttribute('stroke-width','1'); } svg.appendChild(c); return c; }
+  function text(svg,txt,x,y,anchor='start',size='12px',fill='#111827'){ const t=document.createElementNS('http://www.w3.org/2000/svg','text'); t.setAttribute('x',x); t.setAttribute('y',y); t.setAttribute('text-anchor',anchor); t.setAttribute('font-size',size); t.setAttribute('fill',fill); t.textContent=txt; svg.appendChild(t); return t; }
+
+  // ======== UI HELPERS ========
+  function numInput(name, value){ const val = (value===0 || (typeof value==='number' && isFinite(value))) ? value.toFixed(2) : '';
+    return `<label><span class='muted'>${name}</span><input type='text' data-type='number' data-name='${name}' value='${val}' inputmode='decimal' /></label>`; }
+  function sel(name, value, options, extraAttr=''){ return `<label><span class='muted'>${name}</span><select data-name='${name}' ${extraAttr}>${options.map(o=>`<option value='${o.value}' ${o.value===value? 'selected':''}>${o.label}</option>`).join('')}</select></label>`; }
+  function chk(name, checked){ return `<label class='row'><span class='muted'>${name}</span><input type='checkbox' data-name='${name}' ${checked? 'checked':''} /></label>`; }
+
+  // ======== LIBRARY HELPERS ========
+  function renderLibraryTable(){
+    if(!state.library.length) return `<div class='muted'>Knihovna je prázdná.</div>`;
+    return `<div style='overflow:auto'>
+      <table><thead><tr class='muted'><th>Název</th>${NUTS.map(k=>`<th>${k}</th>`).join('')}<th>Akce</th></tr></thead>
+      <tbody>
+        ${state.library.map(f=>`<tr>
+          <td>${f.name}</td>
+          ${NUTS.map(k=>`<td>${fmt((f.composition||{})[k])}</td>`).join('')}
+          <td>
+            <button type='button' class='btn secondary' data-lib-edit='${f.id}'>Upravit</button>
+            <button type='button' class='btn secondary' style='color:#b91c1c;border-color:#fca5a5' data-lib-del-row='${f.id}'>Smazat</button>
+          </td>
+        </tr>`).join('')}
+      </tbody></table>
+    </div>`;
+  }
+  function renderLibraryEditor(){
+    const cur = state.library.find(x=> x.id===state.currentLibId) || state.library[0] || { id:`custom-${Date.now()}`, name:'Vlastní hnojivo', composition:{} };
+    state.currentLibId = cur.id; // ensure exists
+    return `<div class='card' data-lib-editor style='padding:12px;margin-top:8px'>
+      <div class='grid g-2'>
+        <label><span class='muted'>Název</span><input type='text' data-lib-name value='${cur.name||''}' /></label>
+        <label><span class='muted'>ID</span><input type='text' value='${cur.id}' readonly /></label>
+      </div>
+      <div class='grid g-3' style='margin-top:8px'>
+        ${NUTS.map(k=>`<label><span class='muted'>${k} (mg/ml)</span><input type='text' data-type='number' data-lib-field='${k}' value='${fmt((cur.composition||{})[k])}' inputmode='decimal' /></label>`).join('')}
+      </div>
+      <div class='row' style='margin-top:8px;justify-content:flex-end'>
+        <button type='button' class='btn secondary' data-lib-new>Nová položka</button>
+        <button type='button' class='btn secondary' data-lib-dup>Duplikovat</button>
+        <button type='button' class='btn' data-lib-save>Uložit</button>
+        <button type='button' class='btn secondary' style='color:#b91c1c;border-color:#fca5a5' data-lib-del>Smazat</button>
+      </div>
+    </div>`;
+  }
+  function bindLibrary(){
+    // řádkové akce
+    document.querySelectorAll('[data-lib-edit]').forEach(b=> b.addEventListener('click', ()=>{ state.currentLibId = b.getAttribute('data-lib-edit'); render(); }));
+    document.querySelectorAll('[data-lib-del-row]').forEach(b=> b.addEventListener('click', ()=>{ const id=b.getAttribute('data-lib-del-row'); state.library = state.library.filter(x=> x.id!==id); if(state.currentLibId===id){ state.currentLibId = state.library[0]?.id || null; } render(); }));
+    // editor akce
+    const ed = document.querySelector('[data-lib-editor]'); if(!ed) return;
+    const save=()=>{
+      const id = state.currentLibId;
+      const idx = state.library.findIndex(x=> x.id===id);
+      const name = ed.querySelector('[data-lib-name]')?.value?.trim() || 'Hnojivo';
+      const comp = {};
+      ed.querySelectorAll('[data-lib-field]').forEach(inp=>{ const k=inp.getAttribute('data-lib-field'); const s=String(inp.value).replace(',','.').trim(); if(s!==''){ const n=Number(s); if(isFinite(n)) comp[k]=parseFloat(n.toFixed(2)); } });
+      const obj = { id, name, composition: comp };
+      if(idx>=0) state.library[idx]=obj; else state.library.push(obj);
+      render();
+    };
+    const mkNew=()=>{ const id=`custom-${Date.now()}`; state.currentLibId=id; state.library.push({ id, name:'Vlastní hnojivo', composition:{} }); render(); };
+    const dup=()=>{ const cur = state.library.find(x=> x.id===state.currentLibId); const id=`custom-${Date.now()}`; const copy = cur? JSON.parse(JSON.stringify(cur)) : { name:'Vlastní hnojivo', composition:{} }; copy.id=id; copy.name = (copy.name||'Hnojivo') + ' (kopie)'; state.library.push(copy); state.currentLibId=id; render(); };
+    const del=()=>{ const id=state.currentLibId; state.library = state.library.filter(x=> x.id!==id); state.currentLibId = state.library[0]?.id || null; render(); };
+    const saveBtn=document.querySelector('[data-lib-save]'); if(saveBtn) saveBtn.addEventListener('click', save);
+    const newBtn=document.querySelector('[data-lib-new]'); if(newBtn) newBtn.addEventListener('click', mkNew);
+    const dupBtn=document.querySelector('[data-lib-dup]'); if(dupBtn) dupBtn.addEventListener('click', dup);
+    const delBtn=document.querySelector('[data-lib-del]'); if(delBtn) delBtn.addEventListener('click', del);
+    const restoreBtn=document.querySelector('[data-lib-restore]'); if(restoreBtn) restoreBtn.addEventListener('click', ()=>{ state.library = PRESET_FERTS.slice(); state.currentLibId = state.library[0]?.id || null; render(); });
+  }
+
+  // ======== SAFEGUARDS ========
+  function ensureLibrary(){
+    if(!Array.isArray(state.library) || state.library.length===0){
+      state.library = PRESET_FERTS.slice();
+      state.currentLibId = state.library[0]?.id || null;
+      persist();
+    } else if(!state.library.some(x=> x.id===state.currentLibId)){
+      state.currentLibId = state.library[0]?.id || null;
+    }
+  }
+
+  // ======== RENDER ========
+  function render(){
+    ensureLibrary();
+    persist();
+    const app=document.getElementById('app');
+
+    const startIso = state.initialDate;
+    const endIsoBase = addDays(state.initialDate, state.horizonDays);
+    const endIso = (new Date(endIsoBase)>new Date(todayISO()))? endIsoBase : todayISO();
+    const pumpDoseEvents = buildPumpDoseEvents({ pumps:state.pumps, library:state.library, startIso, endIso });
+    const regularWcEvents = buildRegularWcEvents({ regularWcs:state.regularWcs, startIso, endIso });
+    const combinedEvents = [...state.activeEvents.filter(e=>!e.archived), ...pumpDoseEvents, ...regularWcEvents].sort(byDateAsc);
+    const data = simulate({ startIso, endIso, volumeL:state.volumeL, events:combinedEvents, library:state.library, sourceWater:state.sourceWater });
+
+    app.innerHTML = `
+      <section class='card'>
+        <h2>Graf vývoje (mg/l) <span style='margin-left:8px; font-weight:400; font-size:12px; color:#64748b'>(pravá osa: Fe, PO₄)</span></h2>
+        <div id='graph' style='height:540px'></div>
+        <div class='muted' style='margin-top:8px'>Barevné body: 💧 dávky · ♻️ výměny · 📏 měření</div>
+      </section>
+
+      <div class='grid g-2' style='margin-top:16px'>
+        <section class='card'>
+          <h2>Základní nastavení a cíle</h2>
+          <div class='grid g-4'>
+            <label><span class='muted'>Počáteční datum</span><input type='date' data-bind='initialDate' value='${state.initialDate}' /></label>
+            ${numInput('Horizont simulace (dnů)', state.horizonDays)}
+            <div class='grid g-6' style='grid-column:1/-1'>
+              ${NUTS.map(k=> numInput(`Cíl ${k}`, state.targets[k])).join('')}
+            </div>
+          </div>
+          <div class='row' style='flex-wrap:wrap;gap:8px;margin-top:8px'>
+            ${NUTS.map(k=> `<label class='row'><span class='muted'>Zobrazit ${k}</span><input type='checkbox' data-toggle='visible' data-key='${k}' ${state.visible[k]? 'checked':''}/></label>`).join('')}
+          </div>
+        </section>
+
+        <section class='card'>
+          <h2>Nádrž a vstupní voda</h2>
+          <div class='grid g-2'>${numInput('Objem nádrže (l)', state.volumeL)}</div>
+          <div style='margin-top:12px'>
+            <div class='muted' style='margin-bottom:6px'>Vstupní voda (mg/l)</div>
+            <div class='grid g-3'>${NUTS.map(k=> numInput(k, state.sourceWater[k])).join('')}</div>
+          </div>
+        </section>
+
+        <section class='card'>
+          <h2>Dávkovací čerpadla (2)</h2>
+          ${[0,1].map(idx=>{
+            const p= state.pumps[idx] || { id: idx? 'B':'A', name: idx? 'Čerpadlo B':'Čerpadlo A', productId: state.library[0]?.id||'', mlPerDay: idx?5:1, daysOfWeek:[1,2,3,4,5,6,0], startDate: todayISO(), enabled:true };
+            const DOW=['Ne','Po','Út','St','Čt','Pá','So'];
+            return `
+              <div class='card' style='padding:12px;margin-bottom:12px'>
+                <div class='row' style='justify-content:space-between'><div style='font-weight:600'>${p.name}</div>${chk('Zapnuto', p.enabled!==false)}</div>
+                <div class='grid g-2' style='margin-top:8px'>
+                  ${sel('Hnojivo', p.productId, state.library.map(f=>({label:f.name, value:f.id}))).replace('<select', `<select data-pump-prodid='${idx}'`)}
+                  <label><span class='muted'>ml / den</span><input type='text' data-type='number' data-name='ml / den' data-pump-ml='${idx}' value='${(p.mlPerDay!=null && isFinite(p.mlPerDay) ? p.mlPerDay.toFixed(2) : '')}' inputmode='decimal' /></label>
+                  <label><span class='muted'>Začátek</span><input type='date' data-name='startDate' data-pump-start='${idx}' value='${p.startDate}' /></label>
+                  <div>
+                    <div class='muted' style='margin-bottom:6px'>Dny v týdnu</div>
+                    <div class='row' style='flex-wrap:wrap'>
+                      ${DOW.map((d,i)=> `<button type='button' class='btn ghost' data-dow='${idx}:${i}' style='margin:2px;${((p.daysOfWeek||[]).some(x=> Number(x)===i))?'background:#111827;color:#fff':''}'>${d}</button>`).join('')}
+                    </div>
+                  </div>
+                </div>
+              </div>`;
+          }).join('')}
+        </section>
+
+        <section class='card'>
+          <h2>Pravidelné výměny vody</h2>
+          ${state.regularWcs.map((w,idx)=> `
+            <div class='card' style='padding:12px;margin-bottom:12px'>
+              <div class='row' style='justify-content:space-between'><div style='font-weight:600'>Plán #${idx+1}</div><button type='button' class='btn secondary' data-wc-remove='${w.id}' style='color:#b91c1c;border-color:#fca5a5'>Odebrat</button></div>
+              <div class='grid g-2' style='margin-top:8px'>
+                <label><span class='muted'>Podíl (%)</span><input type='text' data-type='number' data-name='Podíl (%)' data-wc-percent='${w.id}' value='${(w.percent!=null && isFinite(w.percent) ? w.percent.toFixed(2) : '')}' inputmode='decimal' /></label>
+                <label><span class='muted'>Začátek</span><input type='date' data-name='startDate' data-wc-id='${w.id}' value='${w.startDate}' /></label>
+                <div>
+                  <div class='muted' style='margin-bottom:6px'>Dny v týdnu</div>
+                  <div class='row' style='flex-wrap:wrap'>${['Ne','Po','Út','St','Čt','Pá','So'].map((d,i)=> `<button type='button' class='btn ghost' data-wc-dow='${w.id}:${i}' style='margin:2px;${((w.daysOfWeek||[]).some(x=> Number(x)===i))?'background:#111827;color:#fff':''}'>${d}</button>`).join('')}</div>
+                </div>
+              </div>
+            </div>`).join('')}
+          <button type='button' class='btn' data-wc-add>Přidat plán</button>
+        </section>
+
+        <section class='card'>
+          <h2>Knihovna hnojiv</h2>
+          <div class='muted' style='margin-bottom:6px'>Seznam</div>
+          ${renderLibraryTable()}
+          <div class='row' style='justify-content:flex-end;margin-top:8px'>
+            <button type='button' class='btn secondary' data-lib-restore>Obnovit výchozí hnojiva</button>
+          </div>
+          <div class='muted' style='margin:12px 0 6px'>Editor</div>
+          ${renderLibraryEditor()}
+        </section>
+
+        <section class='card'>
+          <h2>Rychlé akce (měření / dávka / výměna)</h2>
+          <div class='grid g-3'>
+            <div class='card' data-sec='measure'>
+              <div style='font-weight:600;margin-bottom:6px'>Měření</div>
+              <div class='grid g-3'>${NUTS.map(k=> numInput(k, undefined)).join('')}</div>
+              <div class='grid g-2' style='margin-top:6px'><label><span class='muted'>Datum</span><input type='date' data-qa='m-date' value='${state.initialDate}' /></label></div>
+              <div class='row' style='justify-content:flex-end;margin-top:8px'><button type='button' class='btn' data-qa='save-measure'>Uložit</button></div>
+            </div>
+            <div class='card' data-sec='dose'>
+              <div style='font-weight:600;margin-bottom:6px'>Mimořádná dávka</div>
+              ${sel('Hnojivo', state.library[0]?.id||'', state.library.map(f=>({label:f.name, value:f.id})), 'data-qa="dose-product"')}
+              ${numInput('Objem (ml)', 5)}
+              <div class='grid g-2' style='margin-top:6px'><label><span class='muted'>Datum</span><input type='date' data-qa='d-date' value='${todayISO()}' /></label></div>
+              <div class='row' style='justify-content:flex-end;margin-top:8px'><button type='button' class='btn' data-qa='save-dose'>Uložit</button></div>
+              <div class='muted' id='dose-preview' style='margin-top:6px;font-size:12px'></div>
+            </div>
+            <div class='card' data-sec='wc'>
+              <div style='font-weight:600;margin-bottom:6px'>Mimořádná výměna vody</div>
+              ${numInput('Podíl (%)', 50)}
+              <div class='grid g-2' style='margin-top:6px'><label><span class='muted'>Datum</span><input type='date' data-qa='w-date' value='${todayISO()}' /></label></div>
+              <div class='row' style='justify-content:flex-end;margin-top:8px'><button type='button' class='btn' data-qa='save-wc'>Uložit</button></div>
+            </div>
+          </div>
+        </section>
+
+        <section class='card'>
+          <h2>Mimořádné události – přehled a správa</h2>
+          <div style='overflow:auto'>${renderEventsTable()}</div>
+        </section>
+
+        <section class='card'>
+          <h2>Měření – seznam a editace</h2>
+          <div style='overflow:auto'>${renderMeasuresTable()}</div>
+        </section>
+      </div>
+    `;
+
+    // GRAPH
+    renderGraph(document.getElementById('graph'), data);
+
+    // GENERIC number inputs commit
+    app.querySelectorAll('input[data-type="number"]').forEach(inp=>{
+      inp.addEventListener('blur', ()=>{ const name=inp.getAttribute('data-name'); const s=String(inp.value).replace(',', '.').trim(); if(s===''){ commitNumber(name, undefined, inp); return; } let n=Number(s); if(!isFinite(n)){ inp.value=''; return; } n=parseFloat(n.toFixed(2)); commitNumber(name, n, inp); });
+      inp.addEventListener('keydown', (e)=>{ if(e.key==='Enter') inp.blur(); if(e.key==='Escape'){ inp.blur(); } });
+    });
+
+    // toggles visibility
+    app.querySelectorAll('input[data-toggle="visible"]').forEach(ch=> ch.addEventListener('change', ()=>{ const key=ch.getAttribute('data-key'); state.visible[key]=!!ch.checked; render(); }));
+
+    // basic binds
+    app.querySelectorAll('[data-bind]').forEach(el=> el.addEventListener('change', ()=>{ const k=el.getAttribute('data-bind'); state[k]=el.value; render(); }));
+
+    // pumps controls
+    app.querySelectorAll('[data-dow]').forEach(btn=> btn.addEventListener('click', ()=>{ const [idx,i]=btn.getAttribute('data-dow').split(':').map(Number); const p=state.pumps[idx]||(state.pumps[idx]={ id: idx? 'B':'A', name: idx? 'Čerpadlo B':'Čerpadlo A', productId: state.library[0]?.id||'', mlPerDay: idx?5:1, daysOfWeek:[], startDate: todayISO(), enabled:true }); const set=new Set((p.daysOfWeek||[]).map(Number)); if(set.has(i)) set.delete(i); else set.add(i); p.daysOfWeek=Array.from(set).sort((a,b)=>a-b); render(); }));
+    app.querySelectorAll('[data-pump-prodid]').forEach(sel=> sel.addEventListener('change', ()=>{ const idx=Number(sel.getAttribute('data-pump-prodid')); const p=state.pumps[idx]; if(p){ p.productId=sel.value; render(); } }));
+    app.querySelectorAll('[data-pump-start]').forEach(inp=> inp.addEventListener('change', ()=>{ const idx=Number(inp.getAttribute('data-pump-start')); const p=state.pumps[idx]; if(p){ p.startDate=inp.value; render(); } }));
+    // pump enabled switches
+    app.querySelectorAll("label.row > input[type='checkbox'][data-name='Zapnuto']").forEach(ch=> ch.addEventListener('change', ()=>{ const cards=[...app.querySelectorAll("[data-pump-prodid]")]; const idx=cards.indexOf(ch.closest('.card')?.querySelector('[data-pump-prodid]')); const p=state.pumps[idx]; if(p){ p.enabled=!!ch.checked; render(); }
+    }));
+
+    // knihovna – vazby
+    bindLibrary();
+
+    // quick actions — scoped
+    const mCard = app.querySelector("[data-sec='measure']");
+    const dCard = app.querySelector("[data-sec='dose']");
+    const wCard = app.querySelector("[data-sec='wc']");
+
+    const qaSaveM = app.querySelector('[data-qa="save-measure"]');
+    if (qaSaveM) qaSaveM.addEventListener('click', ()=>{
+      const date = app.querySelector('[data-qa="m-date"]').value || state.initialDate;
+      const values = {};
+      NUTS.forEach(k=>{
+        const el = mCard.querySelector(`[data-type='number'][data-name='${k}']`);
+        const s = el ? String(el.value).replace(',','.').trim() : '';
+        if (s!=='') {
+          const n = Number(s);
+          if (isFinite(n)) values[k] = parseFloat(n.toFixed(2));
+        }
+      });
+      state.activeEvents.push({ id:`m-${Date.now()}`, type:'measure', date, values });
+      render();
+    });
+
+    const qaSaveD = app.querySelector('[data-qa="save-dose"]');
+    if (qaSaveD) qaSaveD.addEventListener('click', ()=>{
+      const date = app.querySelector('[data-qa="d-date"]').value || todayISO();
+      const prodSel = dCard.querySelector('[data-qa="dose-product"]');
+      const prodId = prodSel ? prodSel.value : (state.library[0]?.id || '');
+      const mlEl = dCard.querySelector(`[data-type='number'][data-name='Objem (ml)']`);
+      let ml = mlEl ? Number(String(mlEl.value).replace(',','.')) : 0;
+      if (!isFinite(ml)) ml = 0;
+      state.activeEvents.push({ id:`d-${Date.now()}`, type:'dose', date, ml: parseFloat(ml.toFixed(2)), productId:prodId, source:'Mimořádná dávka' });
+      render();
+    });
+
+    const qaSaveW = app.querySelector('[data-qa="save-wc"]');
+    if (qaSaveW) qaSaveW.addEventListener('click', ()=>{
+      const date = app.querySelector('[data-qa="w-date"]').value || todayISO();
+      const pcEl = wCard.querySelector(`[data-type='number'][data-name='Podíl (%)']`);
+      let percent = pcEl ? Number(String(pcEl.value).replace(',','.')) : 0;
+      if (!isFinite(percent)) percent = 0;
+      state.activeEvents.push({ id:`w-${Date.now()}`, type:'wc', date, percent: parseFloat(percent.toFixed(2)) });
+      render();
+    });
+
+    // regular WC add/remove/days
+
+    // regular WC add/remove/days
+    const wcAdd=app.querySelector('[data-wc-add]'); if(wcAdd) wcAdd.addEventListener('click', ()=>{ state.regularWcs.push({ id:`W${Date.now()}`, percent:50, daysOfWeek:[6], startDate: todayISO() }); render(); });
+    app.querySelectorAll('[data-wc-remove]').forEach(b=> b.addEventListener('click', ()=>{ const id=b.getAttribute('data-wc-remove'); state.regularWcs = state.regularWcs.filter(x=> x.id!==id); render(); }));
+    app.querySelectorAll('[data-wc-dow]').forEach(b=> b.addEventListener('click', ()=>{ const [id,iStr]=b.getAttribute('data-wc-dow').split(':'); const i=Number(iStr); const w=state.regularWcs.find(x=> x.id===id); if(!w) return; const set=new Set((w.daysOfWeek||[]).map(Number)); if(set.has(i)) set.delete(i); else set.add(i); w.daysOfWeek=Array.from(set).sort((a,b)=>a-b); render(); }));
+    // pump mlPerDay commit
+    app.querySelectorAll('[data-pump-ml]').forEach(inp=>{
+      const commit=()=>{ const idx=Number(inp.getAttribute('data-pump-ml')); let v=Number(String(inp.value).replace(',','.')); if(!isFinite(v)) return; v=parseFloat(v.toFixed(2)); if(!state.pumps[idx]) state.pumps[idx] = { id: idx? 'B':'A', name: idx? 'Čerpadlo B':'Čerpadlo A', productId: state.library[0]?.id||'', mlPerDay: v, daysOfWeek:[1,2,3,4,5,6,0], startDate: todayISO(), enabled:true }; else state.pumps[idx].mlPerDay=v; render(); };
+      inp.addEventListener('blur', commit);
+      inp.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); commit(); }});
+    });
+    // regular WC percent commit
+    app.querySelectorAll('[data-wc-percent]').forEach(inp=>{
+      const commit=()=>{ const id=inp.getAttribute('data-wc-percent'); let v=Number(String(inp.value).replace(',','.')); if(!isFinite(v)) return; v=parseFloat(v.toFixed(2)); const w=state.regularWcs.find(x=> x.id===id); if(w){ w.percent=v; render(); } };
+      inp.addEventListener('blur', commit);
+      inp.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); commit(); }});
+    });
+    // events tables actions & measures
+    bindEventsTables();
+    bindMeasures();
+
+    // dose preview
+    updateDosePreview();
+  }
+
+  function renderEventsTable(){
+    const rows = state.activeEvents.filter(e=> e.type==='dose' || e.type==='wc').sort((a,b)=> a.date<b.date?1:-1);
+    if(!rows.length) return `<div class='muted'>Žádné mimořádné události.</div>`;
+    return `<table><thead><tr class='muted'><th>Typ</th><th>Datum</th><th>Parametr</th><th>Hnojivo</th><th>Stav</th><th>Akce</th></tr></thead><tbody>
+      ${rows.map(ev=> `<tr>
+        <td>${ev.type==='dose'?'Dávka':'Výměna'}</td>
+        <td><input type='date' data-ev='date:${ev.id}' value='${ev.date}' /></td>
+        <td>${ev.type==='dose' ? `<input type='text' data-ev='ml:${ev.id}' value='${fmt(ev.ml)}' inputmode='decimal' />` : `<input type='text' data-ev='percent:${ev.id}' value='${fmt(ev.percent)}' inputmode='decimal' />`}</td>
+        <td>${ev.type==='dose' ? `<select data-ev='productId:${ev.id}'>${state.library.map(f=> `<option value='${f.id}' ${f.id===ev.productId?'selected':''}>${f.name}</option>`).join('')}</select>` : '—'}</td>
+        <td>${ev.archived? 'Archivováno':'Aktivní'}</td>
+        <td><button type='button' class='btn secondary' data-ev='toggle:${ev.id}'>${ev.archived?'Obnovit':'Archivovat'}</button> <button type='button' class='btn secondary' style='color:#b91c1c;border-color:#fca5a5' data-ev='del:${ev.id}'>Smazat</button></td>
+      </tr>`).join('')}
+    </tbody></table>`;
+  }
+  function bindEventsTables(){
+    document.querySelectorAll('[data-ev]').forEach(el=>{
+      const [field,id]=el.getAttribute('data-ev').split(':');
+      if(field==='toggle'){ el.addEventListener('click', ()=>{ const e=state.activeEvents.find(x=> x.id===id); if(e){ e.archived=!e.archived; render(); } }); return; }
+      if(field==='del'){ el.addEventListener('click', ()=>{ state.activeEvents = state.activeEvents.filter(x=> x.id!==id); render(); }); return; }
+      if(field==='date'){ el.addEventListener('change', ()=>{ const e=state.activeEvents.find(x=> x.id===id); if(e){ e.date=el.value; render(); } }); return; }
+      if(field==='ml'){ el.addEventListener('blur', ()=>{ const e=state.activeEvents.find(x=> x.id===id); if(!e) return; const s=String(el.value).replace(',','.').trim(); let n=Number(s); if(!isFinite(n)) n=0; e.ml=parseFloat(n.toFixed(2)); render(); }); return; }
+      if(field==='percent'){ el.addEventListener('blur', ()=>{ const e=state.activeEvents.find(x=> x.id===id); if(!e) return; const s=String(el.value).replace(',','.').trim(); let n=Number(s); if(!isFinite(n)) n=0; e.percent=parseFloat(n.toFixed(2)); render(); }); return; }
+      if(field==='productId'){ el.addEventListener('change', ()=>{ const e=state.activeEvents.find(x=> x.id===id); if(e){ e.productId=el.value; render(); } }); return; }
+    });
+  }
+
+  function renderMeasuresTable(){
+    const rows = state.activeEvents.filter(e=> e.type==='measure').sort((a,b)=> a.date<b.date?1:-1);
+    if(!rows.length) return `<div class='muted'>Zatím žádná měření.</div>`;
+    return `<table><thead><tr class='muted'><th>Datum</th>${NUTS.map(k=> `<th>${k}</th>`).join('')}<th>Akce</th></tr></thead><tbody>
+      ${rows.map(m=> `<tr>
+        <td>${m.date}</td>
+        ${NUTS.map(k=> `<td><input type='text' data-meas='${m.id}:${k}' value='${fmt((m.values||{})[k])}' inputmode='decimal' /></td>`).join('')}
+        <td><button type='button' class='btn secondary' data-meas-del='${m.id}'>Smazat</button> <button type='button' class='btn secondary' data-meas-del-day='${m.date}'>Smazat DEN</button></td>
+      </tr>`).join('')}
+    </tbody></table>`;
+  }
+  function bindMeasures(){
+    document.querySelectorAll('[data-meas]').forEach(el=>{
+      const [id,k]=el.getAttribute('data-meas').split(':');
+      el.addEventListener('blur', ()=>{
+        const s=String(el.value).replace(',','.').trim();
+        const n = s===''? undefined : Number(s);
+        const rec=state.activeEvents.find(e=> e.id===id);
+        if(rec){
+          rec.values = {...(rec.values||{})};
+          if(isFinite(n)) rec.values[k]=parseFloat(n.toFixed(2));
+          else delete rec.values[k];
+          render();
+        }
+      });
+    });
+    document.querySelectorAll('[data-meas-del]').forEach(btn=> btn.addEventListener('click', ()=>{ const id=btn.getAttribute('data-meas-del'); state.activeEvents = state.activeEvents.filter(e=> e.id!==id); render(); }));
+    document.querySelectorAll('[data-meas-del-day]').forEach(btn=> btn.addEventListener('click', ()=>{ const d=btn.getAttribute('data-meas-del-day'); state.activeEvents = state.activeEvents.filter(e=> !(e.type==='measure' && e.date===d)); render(); }));
+  }
+
+  function commitNumber(name, value, inputEl){
+    if(name==='Horizont simulace (dnů)'){ if(value!=null) state.horizonDays=value; render(); return; }
+    if(name==='Objem nádrže (l)'){ if(value!=null) state.volumeL=value; render(); return; }
+    if(name.endsWith(' (mg/ml)')){ const key=name.split(' ')[0]; const f=state.library.find(x=> x.id===state.currentLibId) || state.library[0]; if(f){ if(value==null) delete f.composition[key]; else f.composition[key]=value; render(); } return; }
+    if(NUTS.includes(name)){
+      const secTitle = inputEl && inputEl.closest('section')?.querySelector('h2')?.textContent || '';
+      if(secTitle.includes('Nádrž a vstupní voda')){ if(value==null) delete state.sourceWater[name]; else state.sourceWater[name]=value; render(); }
+      return;
+    }
+    if(name.startsWith('Cíl ')){ const key=name.replace('Cíl ',''); if(value==null) delete state.targets[key]; else state.targets[key]=value; render(); return; }
+    if(name==='Podíl (%)' || name==='ml / den' || name==='Objem (ml)'){ return; }
+  }
+
+  function updateDosePreview(){
+    const prev=document.getElementById('dose-preview'); if(!prev) return;
+    const dCard=document.querySelector("[data-sec='dose']"); const prodSel=dCard.querySelector('[data-qa="dose-product"]');
+    const libItem = state.library.find(f=> f.id===(prodSel? prodSel.value : state.library[0]?.id));
+    const mlEl = dCard.querySelector("[data-type='number'][data-name='Objem (ml)']");
+    const ml = mlEl? Number(String(mlEl.value).replace(',','.')):0;
+    if(!libItem || !isFinite(ml)){ prev.textContent=''; return; }
+    const frag = Object.entries(libItem.composition||{}).filter(([k])=> NUTS.includes(k)).map(([k,v])=> `${k} +${fmt((ml*v)/state.volumeL)} mg/l`).join(' · ');
+    prev.textContent = frag;
+  }
+
+  // Reset uložených dat
+  document.getElementById('resetBtn').addEventListener('click', ()=>{
+    state.volumeL=100; state.initialDate=todayISO(); state.library=PRESET_FERTS.slice(); state.currentLibId=PRESET_FERTS[0].id;
+    state.pumps=[ { id:'A', name:'Čerpadlo A', productId:'invital-ferox-npk-61g500', mlPerDay:1, daysOfWeek:[1,2,3,4,5,6,0], startDate: todayISO(), enabled:true }, { id:'B', name:'Čerpadlo B', productId:'invital-ferox-60g500', mlPerDay:5, daysOfWeek:[1,3,5], startDate: todayISO(), enabled:true } ];
+    state.activeEvents=[]; state.horizonDays=30; state.sourceWater=emptyConcs(); state.regularWcs=[ { id:'W1', percent:50, daysOfWeek:[0], startDate: todayISO() } ]; state.targets={}; state.visible={ NO3:true, PO4:true, K:true, Mg:true, Fe:true, Mn:true };
+    persist(); render();
+  });
+
+  // Initial render
+  render();
+  </script>
+</body>
+</html>
